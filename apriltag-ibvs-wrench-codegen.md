@@ -58,6 +58,10 @@ Tasks:
   - detection confidence if available
 - Keep this stage dry-run only.
 
+Status:
+
+- Implemented with lazy imports for `opencv-python` and `pupil-apriltags`.
+
 ## Stage 2: Image Error and Wrench Control
 
 Files to create later:
@@ -82,6 +86,10 @@ Tasks:
   - `My` from pitch-related image/pose error when available
 - Clamp every output before sending.
 
+Status:
+
+- Implemented with pure unit tests for feature error, six-axis output, and lost-target decay.
+
 ## Stage 3: TRACK Runner
 
 Files to create later:
@@ -96,6 +104,10 @@ Tasks:
 - Require an explicit flag before sending real control.
 - Log image features, errors, `Wrench6D`, mapped PWM, and target visibility.
 
+Status:
+
+- Implemented as a dry-run-first CLI. Real MAVLink output requires `--enable-output`.
+
 ## Stage 4: Target Loss Behavior
 
 Tasks:
@@ -104,6 +116,10 @@ Tasks:
 - `PREDICTING`: tag lost briefly, decay previous wrench command.
 - `RECOVERING`: tag lost too long, neutralize forward force and use bounded search behavior.
 - Never continue strong forward `Fx` after target loss.
+
+Status:
+
+- Implemented basic `DETECTING / TRACKING / PREDICTING / RECOVERING` state transitions.
 
 ## Stage 5: Hardware Validation
 

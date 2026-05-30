@@ -1,2 +1,4 @@
 pymavlink
 pyserial
+opencv-python
+pupil-apriltags
