@@ -1,26 +1,52 @@
-# AprilTag IBVS Wrench Codegen Tasks
+# ArUco/PnP TRACK Wrench Codegen Tasks
 
 ## Goal
 
-Build an AprilTag-based IBVS-inspired TRACK pipeline that uses front-camera image feedback and outputs a normalized six-degree-of-freedom generalized force/moment command:
+Build an ArUco/PnP TRACK pipeline that uses the ROV front camera to estimate target pose and output a normalized six-degree-of-freedom generalized force/moment command:
 
 ```text
-image -> AprilTag features -> image error -> PID / IBVS-inspired controller
--> Wrench6D(Fx, Fy, Fz, Mx, My, Mz) -> MAVLink RC override -> ROV
+image -> OpenCV ArUco -> PnP pose (u, v, x, y, z, yaw)
+-> pose/image error -> Wrench6D(Fx, Fy, Fz, Mx, My, Mz)
+-> RC_CHANNELS_OVERRIDE -> ROV
 ```
 
 The controller does not output velocity commands. It outputs normalized force/moment intent for open-loop thruster execution under visual feedback.
+
+`ardusub_test_env/` is the main runtime project. `rov_vision_calib-main/` is the reference vision project whose reusable detection, calibration, and PnP pose modules should be migrated or fused into the main project.
+
+## Current Vision Reference
+
+Use the validated configuration from `rov_vision_calib-main`:
+
+- Dictionary: `DICT_4X4_50`.
+- Marker ID: `20`.
+- Marker size: `0.04 m`.
+- Camera resolution: `1920 x 1080`.
+- Calibration file: `rov_vision_calib-main/config/calib_underwater_20_50cm_1080p.yaml`.
+- Desired following distance: `0.40 m`.
+- Initial control rate: `10 Hz`.
+
+Reference modules:
+
+- `rov_vision_calib-main/src/perception/aruco_detector.py`
+- `rov_vision_calib-main/src/perception/pose_estimator.py`
+- `rov_vision_calib-main/src/camera/camera_params.py`
+- `rov_vision_calib-main/src/camera/uvc_camera.py`
+- `rov_vision_calib-main/src/control/visual_servo_p.py`
+
+These are reference files, not final competition runtime files. The main TRACK runner should live under `ardusub_test_env/`.
 
 ## Stage 0: Control Interface Upgrade
 
 Files:
 
-- Modify `ardusub_test_env/test_runner.py`.
-- Test `ardusub_test_env/tests/test_wrench6d_mapping.py`.
+- Main interface: `ardusub_test_env/test_runner.py`.
+- Wrench mapping: `ardusub_test_env/wrench.py`.
+- Test: `ardusub_test_env/tests/test_wrench6d_mapping.py`.
 
 Tasks:
 
-- Add `Wrench6D(fx, fy, fz, mx, my, mz)`.
+- Add or keep `Wrench6D(fx, fy, fz, mx, my, mz)`.
 - Clamp all normalized commands to `[-1.0, 1.0]`.
 - Map all six components to RC channels:
   - `Ch1 <- Fy`
@@ -29,110 +55,117 @@ Tasks:
   - `Ch4 <- Mz`
   - `Ch5 <- Mx`
   - `Ch6 <- My`
-- Add a send method that dispatches the mapped PWM values through `RC_CHANNELS_OVERRIDE`.
-- Add a keepalive stream method for fixed `Wrench6D` commands.
+- Send the mapped PWM values through `RC_CHANNELS_OVERRIDE`.
+- Keep a stream method for fixed `Wrench6D` commands.
 - Verify mapping with a no-hardware unit test.
 
 Status:
 
 - Implemented in the current first pass.
 
-## Stage 1: AprilTag Feature Extraction
+## Stage 1: OpenCV ArUco Detection and PnP Pose
 
-Files to create later:
+Main-project target:
 
-- `ardusub_test_env/vision_apriltag.py`
-- `ardusub_test_env/tests/test_apriltag_features.py`
+- Migrate reusable detection and pose estimation logic into `ardusub_test_env/`.
+- Keep `rov_vision_calib-main` as the reference source for camera calibration and validation results.
 
 Tasks:
 
-- Capture frames from a camera or video file.
-- Detect AprilTag.
+- Capture frames from the configured front camera.
+- Detect OpenCV ArUco `DICT_4X4_50`, `marker_id=20`.
+- Estimate pose using marker size `0.04 m`, camera matrix, and distortion coefficients.
 - Output:
-  - tag ID
+  - marker ID
   - center pixel `(u, v)`
   - four corners
-  - pixel area
-  - image-plane rotation angle
+  - PnP translation `(x, y, z)` in meters
+  - yaw in degrees or radians with a documented convention
   - timestamp
-  - detection confidence if available
-- Keep this stage dry-run only.
+  - target visibility
+- Keep this stage dry-run capable and testable without Pixhawk hardware.
 
 Status:
 
-- Implemented with lazy imports for `opencv-python` and `pupil-apriltags`.
+- Reference implementation exists in `rov_vision_calib-main`.
+- Main-project fusion is still pending.
 
-## Stage 2: Image Error and Wrench Control
+## Stage 2: Pose/Image Error and Wrench Control
 
-Files to create later:
+Files:
 
-- `ardusub_test_env/ibvs_wrench_controller.py`
-- `ardusub_test_env/tests/test_ibvs_wrench_controller.py`
+- Main controller: `ardusub_test_env/ibvs_wrench_controller.py`.
+- Tests: `ardusub_test_env/tests/test_ibvs_wrench_controller.py`.
 
 Tasks:
 
-- Define image feature error:
-  - `ex`: horizontal center error
-  - `ey`: vertical center error
-  - `e_area`: apparent-size / distance error
-  - `e_angle`: in-plane tag angle error
-- Implement PID terms for all six wrench outputs.
-- First coupled mapping:
-  - `Mz` mainly from `ex`
-  - `Fz` mainly from `ey`
-  - `Fx` mainly from `e_area`
-  - `Fy` from lateral image/pose error when available
-  - `Mx` from roll-related image/pose error when available
-  - `My` from pitch-related image/pose error when available
+- Define control error from measured pose and desired target:
+  - horizontal image error from `u - desired_u`
+  - vertical image error from `v - desired_v`
+  - distance error from `z - 0.40 m`
+  - yaw error from measured yaw and desired yaw
+- Prefer pose distance `z` over apparent pixel area for `Fx` once PnP pose is available.
+- Initial coupled mapping:
+  - `Fx` mainly from distance error
+  - `Fy` from lateral image or pose error
+  - `Fz` from vertical image error
+  - `Mz` from horizontal image/yaw alignment
+  - `Mx` and `My` remain low-gain or disabled until roll/pitch channel behavior is verified
 - Clamp every output before sending.
 
 Status:
 
-- Implemented with pure unit tests for feature error, six-axis output, and lost-target decay.
+- Current first pass supports image-feature control.
+- Update needed to use ArUco/PnP pose data as the primary control input.
 
-## Stage 3: TRACK Runner
+## Stage 3: TRACK Runner Fusion
 
-Files to create later:
+Files:
 
-- `ardusub_test_env/track_runner.py`
-- `ardusub_test_env/config/track_config.json`
+- Main runner: `ardusub_test_env/track_runner.py`.
+- Main config: `ardusub_test_env/config/track_config.json`.
 
 Tasks:
 
-- Run camera capture, tag detection, error calculation, control, and MAVLink output in one loop.
+- Run camera capture, ArUco detection, PnP pose estimation, error calculation, control, and optional MAVLink output in one loop.
 - Default to dry-run.
-- Require an explicit flag before sending real control.
-- Log image features, errors, `Wrench6D`, mapped PWM, and target visibility.
+- Require both `--connect` and `--enable-output` before sending real control.
+- Log pose data, image errors, pose errors, `Wrench6D`, mapped PWM, and target visibility.
+- Use `rov_vision_calib-main` only as the reference source during migration; final competition runtime should not depend on numbered experiment scripts.
 
 Status:
 
-- Implemented as a dry-run-first CLI. Real MAVLink output requires `--enable-output`.
+- Current TRACK runner is dry-run-first and already requires `--enable-output` for real MAVLink output.
+- Update needed to use the ArUco/PnP pipeline and the validated marker configuration.
 
 ## Stage 4: Target Loss Behavior
 
 Tasks:
 
-- `TRACKING`: tag visible, normal visual feedback.
-- `PREDICTING`: tag lost briefly, decay previous wrench command.
-- `RECOVERING`: tag lost too long, neutralize forward force and use bounded search behavior.
+- `DETECTING`: no valid marker has been seen yet; command neutral wrench.
+- `TRACKING`: marker visible; normal visual feedback.
+- `PREDICTING`: marker lost briefly; decay previous wrench command.
+- `RECOVERING`: marker lost too long; neutralize forward force and use bounded search behavior.
 - Never continue strong forward `Fx` after target loss.
 
 Status:
 
-- Implemented basic `DETECTING / TRACKING / PREDICTING / RECOVERING` state transitions.
+- Basic `DETECTING / TRACKING / PREDICTING / RECOVERING` transitions are implemented.
+- Verify recovery behavior again after pose-based control is fused.
 
 ## Stage 5: Hardware Validation
 
 Validation order:
 
 1. Unit tests only.
-2. Camera dry-run, no MAVLink output.
-3. MAVLink dry-run or SITL.
-4. Single-axis pool test for `Mz`.
-5. Single-axis pool test for `Fx`.
-6. Single-axis pool test for `Fz`.
-7. Verify `Fy`, `Mx`, `My` only after confirming RC channel and mixer behavior.
-8. Enable coupled TRACK behavior at low gain.
+2. Camera dry-run with ArUco/PnP pose, no MAVLink output.
+3. Wrench and mapped PWM dry-run.
+4. MAVLink dry-run or SITL/no-thruster check.
+5. Single-axis pool test for `Mz`.
+6. Single-axis pool test for `Fx`.
+7. Single-axis pool test for `Fz`.
+8. Verify `Fy`, `Mx`, `My` only after confirming RC channel and mixer behavior.
+9. Enable coupled TRACK behavior at low gain and target distance `0.40 m`.
 
 ## Safety Defaults
 
@@ -140,3 +173,4 @@ Validation order:
 - All normalized commands are clamped.
 - Real thruster output must be explicit.
 - Ch5/Ch6 roll/pitch behavior must be verified on the actual ArduSub setup before use.
+- Reference-project RC channel settings must not override the main `Wrench6D` mapping.
